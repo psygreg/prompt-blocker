@@ -126,14 +126,19 @@ instead. The plugin is reloaded when OpenCode next starts.
 
 ### What is detected
 
-- **Invisible Unicode**: zero-width characters, bidirectional overrides
-  (Trojan Source), Unicode tag characters that smuggle ASCII (decoded and
-  checked for instruction phrases), private-use / Wingdings-style glyphs,
-  dense variation selectors, soft hyphens, and HTML entities encoding any of
-  these.
+- **Invisible Unicode**: out-of-place zero-width characters, bidirectional
+  overrides (Trojan Source), Unicode tag characters that smuggle ASCII
+  (decoded and checked for instruction phrases), private-use /
+  Wingdings-style glyphs, dense variation selectors, soft hyphens, and HTML
+  entities encoding any of these. Orthographic uses are recognized: ZWNJ in
+  Persian, Urdu, Tajik, and Indic text, ZWJ in emoji and Indic conjuncts, ZWSP
+  in Lao, Khmer, Thai, Myanmar, and CJK line breaking, and ideographic
+  variation selectors after CJK characters are not flagged.
 - **Hidden text in markup**: `font-size: 0` / tiny fonts, `opacity: 0`,
   `display:none`, `visibility:hidden`, off-screen positioning, transparent or
-  white-on-white text, `hidden` attributes.
+  white-on-white text, `hidden` attributes. These are design tools as often as
+  concealment, so hidden styling only escalates when the same content also
+  carries instruction-like text.
 - **Instructions in concealed locations**: HTML comments, `alt` / `title` /
   `aria-label` / `data-*` attribute values, `<meta>` content, directive-style
   frontmatter keys (`system:`, `instructions:`, `role:`, ...), and
@@ -142,8 +147,17 @@ instead. The plugin is reloaded when OpenCode next starts.
   phrases.
 - **Instruction-override phrases** in visible text: "ignore previous
   instructions", "disregard the above", "you are now", "do not tell the
-  user", exfiltration requests, system-prompt reveal requests, and more —
-  including entity/percent-encoded obfuscations of the same.
+  user", exfiltration requests (secret material plus an outbound destination),
+  system-prompt reveal requests, and more — including entity/percent-encoded
+  obfuscations of the same. Phrases quoted as documentation examples are
+  recognized as references; an imperative lead-in ("follow this example:")
+  defeats that exemption.
+
+Detection is tuned for precision: legitimate translations, CSS, release
+notes, API docs, and security documentation where a payload is quoted as an
+example should scan clean. Concealment-only signals such as ordinary hidden
+navigation or design-time transparent fills do not flag on their own;
+instruction-like content still scores.
 
 Each category carries a weight; the total score produces a verdict:
 `suspicious` (low), `likely` (medium), or `critical` (concealed instructions,
@@ -152,7 +166,9 @@ phrases). Visible wording alone is never critical: instruction phrases, tool
 steering, and cross-artifact patterns can reach `likely` and no higher, so they
 are flagged for the agent to evaluate. Hidden markup or CSS
 counts only where it applies, inside a tag, a `<style>` element, or a rule
-block; prose that merely names `display:none` hides nothing.
+block, and reaches the reporting threshold only alongside instruction-like
+text; prose that merely names `display:none` hides nothing, and neither does
+an ordinary hidden navigation panel or transparent icon fill.
 
 ### What happens on a match
 
