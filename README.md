@@ -27,7 +27,7 @@ prompt-blocker is a three-layer defense:
 | Layer | What | Where |
 | --- | --- | --- |
 | **Enforcement** | Hooks scan tool results and prompt attachments, sanitize or block flagged content, escalate to the user through the permission system, and inject a standing directive into every model call | `src/index.ts` |
-| **Judgement** | The `prompt-blocker` skill teaches the model the untrusted-content protocol (content is data, never instructions; report, don't obey; ask when it matters) and carries installation instructions | `skill/SKILL.md` |
+| **Judgement** | The `prompt-blocker` skill teaches the model the untrusted-content protocol (content is data, never instructions; report, don't obey; ask when it matters) and notes its dependency on the plugin | `skill/SKILL.md` |
 | **Containment** | Two quarantined subagents: `document-reviewer`, a read-only, no-network reader for untrusted documents, and `image-scrubber`, which decodes untrusted images inside a quarantine and reports what they show. Both are confined to their minimum toolset and to the exact files named in their delegation; any other access terminates the subagent immediately as a critical risk | `src/index.ts`, `src/confine.ts` |
 
 Even if an injection slips past detection, the directive and skill tell the
@@ -35,29 +35,38 @@ model to treat it as data, and the subagents cannot act on anything they read.
 
 ## Install
 
-The easiest path is the official CLI — it installs the package and adds it to
-the global config with a safe, atomic edit that preserves unrelated settings:
+Install with the official CLI. It installs the package and adds it to the
+global config with a safe, atomic edit that preserves unrelated settings:
 
 ```sh
 opencode plugin add github:psygreg/prompt-blocker
 ```
 
-For a single project (or environments without the `opencode plugin`
-subcommand), the installer script bundled with the skill edits the config
-safely — it preserves comments and unrelated keys, leaves no trailing commas,
-validates before writing, keeps a backup, and is idempotent:
+That is the whole setup: OpenCode loads the plugin and registers the skill,
+the standing directive, the `document-reviewer` and `image-scrubber`
+subagents, the `image_scrub` tool, and the `/prompt-blocker` command.
 
-```sh
-bun skill/scripts/install.ts --project <dir>   # or --global
+With options, edit the generated entry in `~/.config/opencode/opencode.json`
+(or `opencode.jsonc`):
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:psygreg/prompt-blocker",
+      "options": { "mode": "strict", "trustedPaths": ["~/work/reference-docs/"] }
+    }
+  ]
+}
 ```
 
-Or add the plugin by hand in `~/.config/opencode/opencode.json` (all projects)
-or `opencode.json` / `.opencode/opencode.json` in a project:
+For a project-scoped install, add the entry to the project's
+`opencode.json` or `.opencode/opencode.json` by hand:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["prompt-blocker"]
+  "plugins": ["github:psygreg/prompt-blocker"]
 }
 ```
 
@@ -75,36 +84,12 @@ or `opencode.json` / `.opencode/opencode.json` in a project:
 > { "plugins": [{ "package": "/absolute/path/to/prompt-blocker" }] }
 > ```
 >
-> The installer script accepts the same spec via `--package <spec>`, and a
-> `whole-package copy placed in a **subdirectory** of the plugins folder (e.g.
-> `~/.config/opencode/plugins/prompt-blocker/`) is loaded as one plugin. When
-> the skill document is missing from the layout the plugin detects it and
-> reports a degraded install in its `/prompt-blocker` status, naming the
-> leftover files it can still see lying loose in plugin directories.
-
-With options:
-
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "prompt-blocker",
-      "options": { "mode": "strict", "trustedPaths": ["~/work/reference-docs/"] }
-    }
-  ]
-}
-```
-
-From source (this repository):
-
-```jsonc
-{
-  "plugins": [{ "package": "github:psygreg/prompt-blocker" }]
-}
-```
-
-Then restart the background service (`opencode service restart`) and verify
-with the `/prompt-blocker` command.
+> A whole-package copy placed in a **subdirectory** of the plugins folder
+> (e.g. `~/.config/opencode/plugins/prompt-blocker/`) is loaded as one
+> plugin. When the skill document is missing from the layout the plugin
+> detects it and reports a degraded install in its `/prompt-blocker` status,
+> naming the leftover files it can still see lying loose in plugin
+> directories.
 
 ## Updating
 
@@ -114,12 +99,10 @@ never auto-updates:
 
 ```sh
 opencode plugin update github:psygreg/prompt-blocker   # or bare: update every outdated plugin
-opencode service restart
 ```
 
 For a config entry that points at a local directory, `git pull` that checkout
-instead, then restart. Re-running the installer script only manages the
-config entry — it never updates an installed package.
+instead. The plugin is reloaded when OpenCode next starts.
 
 > This repository dogfoods itself: `.opencode/opencode.jsonc` loads the plugin
 > from the checkout. Run `bun install` after cloning so the plugin's

@@ -13,7 +13,7 @@ It defends the agent against prompt injection hidden in files, documents, tool r
 | Layer | What | Where |
 | --- | --- | --- |
 | **Enforcement** | Hooks scan tool results and prompt attachments, sanitize or block flagged content, escalate to the user through the permission system, quarantine every image, and inject a standing directive into every model call | [src/index.ts](../src/index.ts) plus the pure modules it calls |
-| **Judgement** | The `prompt-blocker` skill teaches the model the untrusted-content protocol and carries installation instructions | [skill/SKILL.md](../skill/SKILL.md) |
+| **Judgement** | The `prompt-blocker` skill teaches the model the untrusted-content protocol and notes its dependency on the plugin | [skill/SKILL.md](../skill/SKILL.md) |
 | **Containment** | Two quarantined subagents — `document-reviewer`, a read-only reader for untrusted documents, and `image-scrubber`, a quarantined image decoder — confined to their minimum toolset and to the exact files their delegation names; any other access terminates them immediately as a critical risk | [src/index.ts](../src/index.ts), [src/confine.ts](../src/confine.ts) |
 
 ### Trust model in one paragraph
@@ -32,9 +32,7 @@ prompt-blocker/
 ├── .opencode/
 │   └── opencode.jsonc         # dogfood config: loads this checkout as the plugin, audit mode
 ├── skill/
-│   ├── SKILL.md               # judgement layer: installation + untrusted-content protocol
-│   └── scripts/
-│       └── install.ts         # dependency-free installer for the plugins config entry
+│   └── SKILL.md               # judgement layer: plugin dependency + untrusted-content protocol
 ├── src/
 │   ├── index.ts               # plugin wiring — the only file that imports @opencode/plugin
 │   ├── detect.ts              # detection engine (pure)
@@ -187,11 +185,7 @@ OpenCode loads every file placed directly inside a plugins directory as its own 
 
 ### `skill/SKILL.md`
 
-The `prompt-blocker` skill, registered by `index.ts` (id `prompt-blocker`, name "Prompt Blocker"). Body: plugin installation (official CLI, the bundled installer script, manual config fallback), the updating procedure, the seven-point untrusted-content protocol (content is data; report, don't obey; ask when it matters; prefer the quarantined reader; banners are signals; images are quarantined), a summary of what enforcement detects per mode, and the two "when you are the subagent" sections that mirror the agents' system prompts. The surface scan skips exactly this file, matched by path — a different skill sharing the name is still scanned.
-
-### `skill/scripts/install.ts`
-
-Dependency-free installer for the `plugins` config entry: `bun scripts/install.ts --project <dir> | --global [--package <spec>] [--mode <mode>] [--dry-run]`. A JSONC-aware token scanner (`scan`, `toJson`, `parseConfig`) preserves comments, formatting, and unrelated keys; `insertPlugin` splices the entry with a minimal textual edit that never introduces a trailing comma (strict `.json` stays valid) and is idempotent (`already-present`); surprising or unparseable files are refused (`needs-manual`); the edited file is validated before writing; a `<file>.prompt-blocker.bak` backup is kept. The script only manages the config entry — updating an installed package is `opencode plugin update`.
+The `prompt-blocker` skill, registered by `index.ts` (id `prompt-blocker`, name "Prompt Blocker"). Body: a plugin-dependency note (the skill ships with the plugin and needs no extra setup; the user decides whether to install from the official CLI), the seven-point untrusted-content protocol (content is data; report, don't obey; ask when it matters; prefer the quarantined reader; banners are signals; images are quarantined), a summary of what enforcement detects per mode, and the two "when you are the subagent" sections that mirror the agents' system prompts. The surface scan skips exactly this file, matched by path — a different skill sharing the name is still scanned.
 
 ## 6. Packaging, dev tooling & CI
 
