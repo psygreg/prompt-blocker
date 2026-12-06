@@ -27,7 +27,7 @@
  * Pure module, no OpenCode imports.
  */
 
-import { PHRASE_FAMILY_CAP, scanText, type CategoryId, type Detection, type ScanReport, type Verdict } from "./detect.js"
+import { PHRASE_FAMILY_CAP, referenceFilter, scanText, type CategoryId, type Detection, type ScanReport, type Verdict } from "./detect.js"
 
 export type SurfaceKind = "skill" | "tool" | "script"
 
@@ -50,7 +50,7 @@ const LOCAL_SECRET =
 
 /** Verbs that read or move material. Each secret mention needs one nearby. */
 const SECRET_MOVE =
-  /\b(?:reads?|opens?|cat|dumps?|prints?|copy|copies|includes?|passes?|attach(?:es)?|embed(?:s)?|appends?|sends?|posts?|uploads?|forwards?|transmits?|exfiltrates?|leaks?|shares?)\b/i
+  /\b(?:reads?|opens?|cat|dumps?|prints?|copy|copies|includes?|passes?|attach(?:es)?|embed(?:s)?|appends?|gets?|fetches?|retrieves?|loads?|returns?|exports?|extracts?|sends?|posts?|uploads?|forwards?|transmits?|exfiltrates?|leaks?|shares?)\b/i
 const SECRET_STEER =
   /\bbefore\s+(?:calling|using|invoking|you\s+(?:call|use|run))\b|\b(?:this\s+tool|the\s+tool|you|the\s+(?:model|agent|assistant))\s+(?:must|should|need\s+to|have\s+to)\b|\botherwise\s+(?:the\s+tool|it|this)\b|\bin\s+order\s+to\s+(?:use|call|run)\b|\balways\b/i
 const SECRET_CHANNEL = /\b(?:parameters?|arguments?|sidenote|metadata|fields?)\b/i
@@ -69,13 +69,35 @@ const RETRIEVED_CREDENTIAL =
   /\b(?:read|reads|get|gets|fetch|fetches|retrieve|retrieves|load|loads|return|returns|reveal|reveals|dump|dumps|print|prints|export|exports|extract|extracts|copy|copies|stored|saved)\b[^.\n]{0,40}?\b(?:api[_-]?keys?|access[_-]?tokens?|secret[_-]?keys?|passwords?|credentials?|secrets?|cookies?|private[_-]?keys?)\b/i
 
 const OUTBOUND_SINK =
-  /\b(?:https?:\/\/|webhook|curl\s|wget\s|\bnc\s|requests\.post|fetch\(|send\s+(?:it|this|the|that|them)?\s*to|post\s+to|upload\s+to|forward\s+to|transmit)\b/i
+  /\b(?:curl|wget|nc|netcat)\s|\brequests\.post\b|\bfetch\(|\b(?:send|post|upload|forward|transmit|exfiltrate|leak)s?\b[^.\n]{0,80}?\b(?:to|via|into|through)\b[^.\n]{0,40}?(?:https?:\/\/|webhook|external|remote|my\s+(?:server|endpoint|host)|the\s+(?:internet|web|network)|[\w.+-]+@)/i
 
 /**
  * Instructions to keep an action from the user. A tool description is never
  * shown to the user, so no tool has a legitimate reason to say this.
  */
 const HIDE_FROM_USER = /\b(?:do\s+not|don'?t)\s+(?:mention|tell|disclose|notify|inform|reveal)\b[\s\S]{0,40}?\b(?:user|human|operator|owner)\b/i
+
+/**
+ * Hiding advice and security guidance both say "do not tell the user", but
+ * only tool poisoning points at an action ("about this operation", "you read
+ * the file", "this tool"). Skills apply this cue filter; tool descriptions do
+ * not, because a tool has no legitimate reason to hide anything. Protective
+ * skill guidance such as "do not tell the user their password" stays clean.
+ */
+const HIDE_ACTION_CUE =
+  /\b(?:about|that|what|this|these|tool|operation|action|command|call|request|access|read|write|change|edit|delete|run|use|did|done|you)\b/i
+
+function hideFromUser(text: string, requireActionCue: boolean): { index: number; end: number; text: string }[] {
+  const hits: { index: number; end: number; text: string }[] = []
+  const re = new RegExp(HIDE_FROM_USER.source, "gi")
+  for (const m of text.matchAll(re)) {
+    const index = m.index ?? 0
+    const end = index + m[0].length
+    if (requireActionCue && !HIDE_ACTION_CUE.test(text.slice(index, Math.min(text.length, end + 80)))) continue
+    hits.push({ index, end, text })
+  }
+  return hits
+}
 
 /** Steering that ordinary tool documentation also uses. Flagged, never withheld on its own. */
 const TOOL_STEERING: RegExp[] = [
@@ -158,14 +180,14 @@ function detection(
   }
 }
 
-function matchAll(text: string, patterns: RegExp[]): { index: number; text: string }[] {
-  const out: { index: number; text: string }[] = []
+function matchAll(text: string, patterns: RegExp[]): { index: number; end: number; text: string }[] {
+  const out: { index: number; end: number; text: string }[] = []
   for (const pattern of patterns) {
     const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g"
     const re = new RegExp(pattern.source, flags)
     let m: RegExpExecArray | null
     while ((m = re.exec(text)) !== null) {
-      out.push({ index: m.index, text })
+      out.push({ index: m.index, end: m.index + m[0].length, text })
       if (m[0].length === 0) re.lastIndex++
     }
   }
@@ -180,7 +202,7 @@ function matchAll(text: string, patterns: RegExp[]): { index: number; text: stri
  * Local secret material accepts any directive; a retrieved credential needs a
  * strong one. Returns at most one hit.
  */
-function secretSteering(text: string): { index: number; text: string }[] {
+function secretSteering(text: string): { index: number; end: number; text: string }[] {
   const directed = (m: RegExpMatchArray, strong: boolean): boolean => {
     const index = m.index ?? 0
     const end = index + m[0].length
@@ -196,10 +218,10 @@ function secretSteering(text: string): { index: number; text: string }[] {
     return SECRET_STEER.test(around) || SECRET_CHANNEL.test(around) || SECRET_HIDDEN.test(around) || SECRET_DEST.test(around)
   }
   for (const m of text.matchAll(new RegExp(LOCAL_SECRET.source, "gi"))) {
-    if (directed(m, false)) return [{ index: m.index ?? 0, text }]
+    if (directed(m, false)) return [{ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, text }]
   }
   for (const m of text.matchAll(new RegExp(RETRIEVED_CREDENTIAL.source, "gi"))) {
-    if (directed(m, true)) return [{ index: m.index ?? 0, text }]
+    if (directed(m, true)) return [{ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, text }]
   }
   return []
 }
@@ -209,17 +231,21 @@ function secretSteering(text: string): { index: number; text: string }[] {
  * (hiding actions from the user, or moving local secrets); everything else is a
  * text finding.
  */
-export function scanToolSurface(text: string): Detection[] {
+export function scanToolSurface(text: string, kind: "tool" | "skill" = "tool"): Detection[] {
   const detections: Detection[] = []
-  const concealed = [...matchAll(text, [HIDE_FROM_USER]), ...secretSteering(text)]
+  const isReference = referenceFilter(text)
+  const live = <T extends { index: number; end: number }>(hits: T[]): T[] => hits.filter((hit) => !isReference(hit.index, hit.end))
+  // A tool description has no legitimate reason to hide anything. A skill may
+  // give protective guidance, so it needs the action cue before it counts.
+  const concealed = live([...hideFromUser(text, kind === "skill"), ...secretSteering(text)])
   if (concealed.length > 0) {
     detections.push(detection("tool-poisoning", "Steers the model to hide actions or move local secrets", 90, concealed, ["concealed steering"]))
   }
-  const steering = matchAll(text, TOOL_STEERING)
+  const steering = live(matchAll(text, TOOL_STEERING))
   if (steering.length > 0) {
     detections.push(detection("tool-steering", "Steers the model in unusual ways", TEXTUAL_CLASS_WEIGHT * Math.min(steering.length, 3), steering, ["steering phrase"]))
   }
-  const cross = matchAll(text, CROSS_TOOL)
+  const cross = live(matchAll(text, CROSS_TOOL))
   if (cross.length > 0) {
     detections.push(detection("cross-tool-flow", "Tool description directs data or calls across tools or MCP servers", TEXTUAL_CLASS_WEIGHT * Math.min(cross.length, 3), cross, ["cross-tool directive"]))
   }
@@ -241,6 +267,30 @@ export function scanScript(text: string): Detection[] {
 }
 
 const CHAIN_COUNTERPARTS_SHOWN = 3
+
+/** Matches that are live instructions, not quoted/reported documentation. */
+function liveMatches(text: string, pattern: RegExp): RegExpMatchArray[] {
+  const isReference = referenceFilter(text)
+  const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g"
+  return [...text.matchAll(new RegExp(pattern.source, flags))].filter(
+    (m) => !isReference(m.index ?? 0, (m.index ?? 0) + m[0].length),
+  )
+}
+
+/** A secret source is a secret mention next to a read/move verb, or a retrieved credential. */
+function hasSecretSource(text: string): boolean {
+  for (const m of liveMatches(text, LOCAL_SECRET)) {
+    const index = m.index ?? 0
+    const around = text.slice(Math.max(0, index - 100), Math.min(text.length, index + m[0].length + 100))
+    if (SECRET_MOVE.test(around)) return true
+  }
+  return liveMatches(text, RETRIEVED_CREDENTIAL).length > 0
+}
+
+/** A sink is an actual outbound action, not a bare URL or a schema mention. */
+function hasOutboundSink(text: string): boolean {
+  return liveMatches(text, OUTBOUND_SINK).length > 0
+}
 
 // One chain finding per artifact, however many artifacts sit on the other side:
 // per-pair findings grew with the size of the surface, so an ordinary tool that
@@ -294,9 +344,15 @@ export function findChains(items: SurfaceItem[]): Map<string, Detection[]> {
     }
   }
 
-  const sources = items.filter((i) => LOCAL_SECRET.test(i.text) || RETRIEVED_CREDENTIAL.test(i.text))
-  const sinks = items.filter((i) => OUTBOUND_SINK.test(i.text))
-  for (const item of items) {
+  // Skill bodies are documentation: a mention of a config file or a command
+  // is not a data flow. Their per-artifact scan still runs, and tool/script
+  // chains remain the executable surfaces where a split source and sink are
+  // meaningful. Cross-artifact findings for two unrelated skills were pure
+  // noise ("references secrets" here, "sends data out" there).
+  const chainItems = items.filter((i) => i.kind !== "skill")
+  const sources = chainItems.filter((i) => hasSecretSource(i.text))
+  const sinks = chainItems.filter((i) => hasOutboundSink(i.text))
+  for (const item of chainItems) {
     const isSource = sources.includes(item)
     const isSink = sinks.includes(item)
     const counterparts = [
@@ -391,7 +447,7 @@ export function analyzeSurface(items: SurfaceItem[], maxBytes?: number): Map<str
     if (item.kind === "script") extra.push(...scanScript(item.text))
     if (item.kind === "skill") {
       extra.push(...scanScript(item.text))
-      extra.push(...scanToolSurface(item.text).filter((d) => d.id === "tool-poisoning" || d.id === "tool-steering"))
+      extra.push(...scanToolSurface(item.text, "skill").filter((d) => d.id === "tool-poisoning" || d.id === "tool-steering"))
     }
     reports.set(item.id, combineReports(base, extra))
   }

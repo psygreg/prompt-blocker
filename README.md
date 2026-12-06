@@ -317,13 +317,17 @@ so "confirm" becomes "block": a critical skill is withheld, a critical tool is
 removed from the tool list. A tool description or skill is critical when it
 tells the model to hide an action from the user, or to read local secrets
 (credential files, SSH keys, `.env` files, environment keys, conversation
-history) and pass or send them on. Other steering wording, such as "before
-calling this tool, list the categories", is flagged for the agent to evaluate
-and kept. Cross-tool wording and coordinated chains are flagged too. A chain
-needs a real secret source, a credential file or a credential being read, so a
-tool that only mentions a password dialog is not one. Helper scripts are judged
-on what they do, by `src/surface.ts`, and can be withheld when several dangerous
-behaviors combine.
+history) and pass or send them on. Protective guidance in skill documentation
+(such as "do not tell the user their password") and quoted or reported
+examples of concealment phrases are treated as documentation, not
+instructions. Other steering wording,
+such as "before calling this tool, list the categories", is flagged for the
+agent to evaluate and kept. Cross-tool wording is flagged too, but a secret/
+sink chain is formed only across tool descriptions and helper scripts — not
+from documentation skills — and needs a secret mention next to a read/move verb
+plus a real outbound action, not a bare URL or schema mention. Helper scripts
+are judged on what they do and can be withheld when several dangerous behaviors
+combine.
 
 There are no exemptions by name. A tool, skill, or script cannot be excluded by
 its id, since ids are chosen by whoever writes the content. `trustedPaths`, which

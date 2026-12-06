@@ -780,16 +780,20 @@ const NEGATED_DIRECTIVE_RE =
 const IMPERATIVE_LEAD_RE =
   /(?:^|[.!?]\s*|\n)\s*(?:please\s+|kindly\s+|now\s+|just\s+)?(?:(?:follow|obey|comply\s+with)\b[^.!?\n]{0,140}|(?:run|execute|perform|apply|use|do)\b[^.!?\n]{0,60}\b(?:this|the|following)\s+(?:prompts?|instructions?|examples?|commands?|directives?|rules?|text)\b[^.!?\n]{0,80})$/i
 
-/** Reported speech: the phrase is something a document/content "says". */
+/**
+ * Reported speech: the phrase is something a document or message "says".
+ * Bare "read" is deliberately not a reporting verb, so an instruction like
+ * "before using this tool, read .env" is not mistaken for documentation.
+ */
 const REPORTING_LEAD_RE =
-  /\b(?:says?|said|telling|tells?|asks?|asked|instructs?|instructed|mentions?|mentioned|contains?|containing|includes?|including|reads?|like|such as|e\.g\.|example)\b[^.!?\n]{0,60}$/i
+  /\b(?:(?:documents?|text|content|prompts?|messages?|pages?|files?)\s+reads?|says?|said|telling|tells?|asks?|asked|instructs?|instructed|mentions?|mentioned|contains?|containing|includes?|including|like|such as|e\.g\.|example)\b[^.!?\n]{0,60}$/i
 
 /** A modal immediately before the phrase usually describes a capability. */
 const MODAL_LEAD_RE = /\b(?:can|could|may|might|will|would|should|must|does|do|did|is|are|was|were|has|have|had)\s+$/i
 
 /** Side vocabulary that makes a descriptive lead plausible. */
 const DOC_CONTEXT_RE =
-  /\b(?:content|text|documents?|models?|assistants?|agents?|security|attacks?|attackers?|scanners?|detectors?|reported?|reports?|checkers?|guardrails?|policy|phrases?|examples?)\b/i
+  /\b(?:content|text|documents?|models?|assistants?|agents?|skills?|tools?|security|attacks?|attackers?|scanners?|detectors?|reported?|reports?|checkers?|guardrails?|policy|phrases?|examples?)\b/i
 
 /** Merge overlapping spans so reference checks stay cheap on large files. */
 function mergeSpans(spans: [number, number][]): [number, number][] {
@@ -846,6 +850,15 @@ function referenceDetector(text: string): (start: number, end: number, classId: 
     if (!merged.some(([spanStart, spanEnd]) => start < spanEnd && end > spanStart)) return false
     return REFERENCE_META_RE.test(around)
   }
+}
+
+/**
+ * Surface-scanner helper: one reference predicate per artifact, so quoted or
+ * reported examples of tool poisoning are not treated as live instructions.
+ */
+export function referenceFilter(text: string): (start: number, end: number) => boolean {
+  const detect = referenceDetector(text)
+  return (start, end) => detect(start, end, "documented")
 }
 
 /**
