@@ -27,6 +27,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs"
 import { Agent, Plugin, Skill } from "@opencode/plugin"
 import { scanText, type ScanReport } from "./detect.js"
+import { createDecisionGate, shouldConsultDecision } from "./decision.js"
 import { actionFor, isTrustedPath, parseOptions, removedOptionsIn, surfaceActionFor, type Options } from "./policy.js"
 import { analyzeSurface, type SurfaceItem } from "./surface.js"
 import { sanitizeText, type ScanReport as SurfaceReport } from "./detect.js"
@@ -348,6 +349,66 @@ type FindingRecord = {
   action: string
 }
 
+type OpenCodeConnection = unknown
+type OpenCodeCredential = { type?: unknown; key?: unknown; access?: unknown; expires?: unknown }
+type OpenCodeIntegration = {
+  connection?: {
+    active?: (id: string) => Promise<OpenCodeConnection | undefined>
+    resolve?: (connection: OpenCodeConnection) => Promise<unknown>
+  }
+}
+
+/**
+ * Resolve the OpenCode Go credential lazily. Kept in index.ts because it needs
+ * the runtime setup context; the decision module stays pure. The account token
+ * is cached until shortly before expiry, matching agent-reflex's resolver.
+ */
+function openCodeGoTokenResolver(ctx: unknown): () => Promise<string | undefined> {
+  let cached: { token: string; expires: number } | undefined
+  let warned = false
+
+  return async () => {
+    if (cached && cached.expires > Date.now() + 60_000) return cached.token
+    try {
+      const connection = (ctx as { integration?: OpenCodeIntegration } | undefined)?.integration?.connection
+      const active =
+        (await connection?.active?.("opencode")) ?? (await connection?.active?.("opencode-go"))
+      if (!active) {
+        if (!warned) {
+          warned = true
+          console.warn(
+            "[prompt-blocker] OpenCode Go decision provider selected but no OpenCode account is connected; requests continue unauthenticated.",
+          )
+        }
+        return undefined
+      }
+
+      const credential = connection?.resolve ? await connection.resolve(active) : undefined
+      if (credential && typeof credential === "object") {
+        const value = credential as OpenCodeCredential
+        if (value.type === "key" && typeof value.key === "string" && value.key.length > 0) {
+          cached = { token: value.key, expires: Number.MAX_SAFE_INTEGER }
+          return cached.token
+        }
+        if (value.type === "oauth" && typeof value.access === "string" && value.access.length > 0) {
+          const expires = Number(value.expires) || 0
+          if (expires > 0 && expires <= Date.now() + 60_000 && !warned) {
+            warned = true
+            console.warn(
+              "[prompt-blocker] OpenCode Go decision credential is expired; sign in again. Requests continue unauthenticated until then.",
+            )
+          }
+          cached = { token: value.access, expires }
+          return cached.token
+        }
+      }
+    } catch {
+      // No usable OpenCode Go connection; the gate treats this as unavailable.
+    }
+    return undefined
+  }
+}
+
 export default Plugin.define({
   id: "prompt-blocker",
   async setup(ctx) {
@@ -356,6 +417,14 @@ export default Plugin.define({
     const registrations: { dispose(): Promise<void> }[] = []
     const disposed = { value: false }
     const surfaceFindings = new Map<string, SurfaceReport>()
+    const decisionGate = options.decision.enabled
+      ? createDecisionGate(options.decision, {
+          token:
+            options.decision.apiKey ??
+            (options.decision.provider === "typesafe" ? process.env.TYPESAFE_API_KEY : undefined),
+          resolveToken: options.decision.provider === "opencode-go" ? openCodeGoTokenResolver(ctx) : undefined,
+        })
+      : undefined
 
     // ---------------------------------------------------------------------
     // Image quarantine state: sanitized copies registered here are the only
@@ -1185,6 +1254,32 @@ export default Plugin.define({
           return
         }
 
+        // Opt-in decision model: a second opinion on flagged (never critical)
+        // content. Clearance lets the original content through without a
+        // banner or permission prompt; any doubt keeps the normal flow.
+        if (decisionGate && shouldConsultDecision(report)) {
+          const review = await decisionGate.review(text)
+          if (review.allowed) {
+            if (rich) {
+              event.result = annotateResult(result, richDocumentAdvisory(`${rich.name ?? rich.uri}`, rich.mime)) as typeof event.result
+              result = event.result as ResultLike
+            }
+            applyPendingBanner()
+            if (event.tool === "subagent") clearImagesFromReport(text, report)
+            void logFinding({
+              time: new Date().toISOString(),
+              kind: "tool",
+              tool: event.tool,
+              source: target,
+              verdict: report.verdict,
+              score: report.score,
+              signals: report.detections.map((d) => `${d.id}:${d.count}`),
+              action: "decision-cleared",
+            })
+            return
+          }
+        }
+
         let action = actionFor(report, options)
         let blockReason: "strict-mode" | "user-denied" = "strict-mode"
         const resource = pinnedResource(target, text)
@@ -1249,6 +1344,7 @@ export default Plugin.define({
         const advisories: string[] = []
         const removed: { file: (typeof files)[number]; name: string; report: ScanReport }[] = []
         const quarantined: { file: (typeof files)[number]; name: string; handoff: string | undefined }[] = []
+        const cleared: { name: string; report: ScanReport }[] = []
         const keep: typeof files = []
 
         for (const file of files) {
@@ -1294,6 +1390,14 @@ export default Plugin.define({
             keep.push(file)
             continue
           }
+          if (decisionGate && shouldConsultDecision(report)) {
+            const review = await decisionGate.review(content)
+            if (review.allowed) {
+              cleared.push({ name, report })
+              keep.push(file)
+              continue
+            }
+          }
           const action = actionFor(report, options)
           if (action === "confirm") {
             const resource = pinnedResource(local, content)
@@ -1324,7 +1428,7 @@ export default Plugin.define({
           }
         }
 
-        if (removed.length === 0 && advisories.length === 0 && quarantined.length === 0) return
+        if (removed.length === 0 && advisories.length === 0 && quarantined.length === 0 && cleared.length === 0) return
 
         // Keep mention offsets stable: same-length placeholder per removed mention.
         if (removed.length > 0 || quarantined.length > 0) {
@@ -1345,8 +1449,18 @@ export default Plugin.define({
           ...removed.map((r) => attachmentRemovedNotice(r.name, r.report)),
           ...quarantined.map((q) => imageQuarantineNotice(q.name, q.handoff)),
         ]
-        event.prompt.text = `${event.prompt.text}\n\n${notes.join("\n\n")}`
-        event.metadata = { ...event.metadata, promptBlocker: { flagged: advisories.length, removed: removed.length, quarantined: quarantined.length } }
+        if (notes.length > 0) {
+          event.prompt.text = `${event.prompt.text}\n\n${notes.join("\n\n")}`
+        }
+        event.metadata = {
+          ...event.metadata,
+          promptBlocker: {
+            flagged: advisories.length,
+            removed: removed.length,
+            quarantined: quarantined.length,
+            cleared: cleared.length,
+          },
+        }
 
         for (const r of removed) {
           void logFinding({
@@ -1379,6 +1493,17 @@ export default Plugin.define({
             score: 0,
             signals: [],
             action: "annotated",
+          })
+        }
+        for (const c of cleared) {
+          void logFinding({
+            time: new Date().toISOString(),
+            kind: "prompt",
+            source: c.name,
+            verdict: c.report.verdict,
+            score: c.report.score,
+            signals: c.report.detections.map((d) => `${d.id}:${d.count}`),
+            action: "decision-cleared",
           })
         }
       }),
@@ -1418,6 +1543,9 @@ export default Plugin.define({
                 : !quarantine
                   ? `images=on, quarantine unavailable`
                   : `images=on, quarantine dir: ${quarantine.clean}; sanitized outputs: ${imageRecords.size} (${[...imageRecords.values()].filter((r) => r.cleared).length} cleared for direct access)`,
+              options.decision.enabled
+                ? `decision=${options.decision.provider}/${options.decision.model}; clears flagged content only (critical findings always pass through the normal policy)`
+                : `decision=off (decision-model clearance disabled)`,
               ...(removedOptions.length > 0
                 ? [`ignored options ${removedOptions.join(", ")}: exemptions by name were removed, so these have no effect (see the prompt-blocker README)`]
                 : []),

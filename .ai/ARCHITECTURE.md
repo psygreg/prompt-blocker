@@ -36,6 +36,7 @@ prompt-blocker/
 ├── src/
 │   ├── index.ts               # plugin wiring — the only file that imports @opencode/plugin
 │   ├── detect.ts              # detection engine (pure)
+│   ├── decision.ts            # opt-in decision-model second opinion (pure, injected HTTP)
 │   ├── policy.ts              # options, modes, verdict → action mapping (pure)
 │   ├── apply.ts               # scan report → banners, notices, result mutation (pure)
 │   ├── surface.ts             # skills, helper scripts, tool descriptions analysis (pure)
@@ -68,6 +69,8 @@ prompt-blocker/
 9. session `prompt` — attachment scanning (always on)
 10. command transform — the `/prompt-blocker` command
 
+When `decision.enabled` is set, `setup` also builds the decision gate from `options.decision` — with the OpenCode Go credential resolver attached for that provider — and every enforcement path consults it before escalating a non-critical flagged finding.
+
 `setup` returns a `dispose()` that flips the disposed flag (stopping the findings log) and disposes every registration.
 
 ### 3.2 Per-prompt flow
@@ -75,7 +78,7 @@ prompt-blocker/
 Every prompt passes through two `session prompt` hooks:
 
 1. **Confinement grant.** Every file path the prompt names (absolute, `~/`-expanded, `file://` URIs, quoted paths, relative dotted tokens) is recorded as granted to that session — the delegation grant quarantined subagents are later checked against. Granting never fails the prompt it rides on.
-2. **Attachment scan.** Attachments are classified first: `data:image` URIs, and files whose magic bytes sniff as an image (not just by extension — a text file named `*.png` takes the text path), are quarantined; non-local `data:`/http images get a staged copy under `staging/` for the scrubber handoff. Everything else readable is text-scanned up to `maxScanBytes` (binary or mostly-non-UTF8 files are kept unscanned); `trustedPaths` skips it all. `actionFor` decides per attachment: keep, keep with an advisory note, ask the user via the permission system (allow keeps a warning, deny removes), or remove. Removed and quarantined attachments are dropped from `prompt.files`, their mention spans replaced with same-length `…` runs so offsets stay stable, and notices are appended to the prompt text.
+2. **Attachment scan.** Attachments are classified first: `data:image` URIs, and files whose magic bytes sniff as an image (not just by extension — a text file named `*.png` takes the text path), are quarantined; non-local `data:`/http images get a staged copy under `staging/` for the scrubber handoff. Everything else readable is text-scanned up to `maxScanBytes` (binary or mostly-non-UTF8 files are kept unscanned); `trustedPaths` skips it all. `actionFor` decides per attachment: keep, keep with an advisory note, ask the user via the permission system (allow keeps a warning, deny removes), or remove. Before `actionFor` produces a user-facing ask or removal for a suspicious/likely scan, the decision gate may clear it (`allowed: true`) and the attachment is kept clean; critical scans, gate errors, timeouts, and over-threshold answers keep the normal policy. Removed and quarantined attachments are dropped from `prompt.files`, their mention spans replaced with same-length `…` runs so offsets stay stable, and notices are appended to the prompt text.
 
 ### 3.3 Per-tool-result flow
 
@@ -85,7 +88,7 @@ The main tool `execute.after` hook runs for every completed result:
 2. `image_scrub` results get their metadata scan escalated (see 3.4).
 3. Image parts in the result are replaced by quarantine notices — unless the copy is already cleared (then only its earned banner applies) or the caller is the scrubber viewing its own output.
 4. Results carrying a native rich document (PDF/office/RTF by MIME) get an advisory banner: their content is not text-scannable.
-5. All text (`content` string/parts plus `output`) is joined and scanned. `actionFor` maps the verdict to an action; `confirm` escalates through `permission.assert` with a content-pinned resource ("allow always" is saved against source + content hash); `applyToResult` annotates, sanitizes, or replaces the content. Blocked results stand alone; banners ride only content that is actually delivered.
+5. All text (`content` string/parts plus `output`) is joined and scanned. For a non-critical suspicious/likely verdict the decision gate may clear the scan, in which case the original result is delivered untouched; otherwise `actionFor` maps the verdict to an action; `confirm` escalates through `permission.assert` with a content-pinned resource ("allow always" is saved against source + content hash); `applyToResult` annotates, sanitizes, or replaces the content. Blocked results stand alone; banners ride only content that is actually delivered.
 6. `subagent` results whose text is admitted may clear the sanitized image copies they name — the only path to `cleared`.
 7. Everything is logged as a finding (kind `tool`).
 
@@ -106,7 +109,7 @@ No raw image ever enters model context:
 
 ### 3.6 The `/prompt-blocker` command
 
-Reports the mode and options, any degraded-install notice and spilled files, flagged surface artifacts, `trustedPaths`, confinement state with each agent's minimum toolset, the quarantine directory with cleared-copy counts, options being ignored (`skipTools`, `trustedSurface`), and the ten most recent findings. Delivered as a session prompt.
+Reports the mode and options, any degraded-install notice and spilled files, flagged surface artifacts, `trustedPaths`, confinement state with each agent's minimum toolset, the quarantine directory with cleared-copy counts, the decision gate (`decision=off` or `decision=provider/model`), options being ignored (`skipTools`, `trustedSurface`), and the ten most recent findings. Delivered as a session prompt.
 
 ## 4. Module map — `src/`
 
@@ -137,7 +140,8 @@ The only OpenCode-coupled file; everything below it is pure. Owns:
 
 ### 4.3 `src/policy.ts` — options, modes, verdict → action (pure)
 
-- **`Options`** (mode, maxScanBytes, trustedPaths, extraPhrases, agent, directive, skill, logLimit, permissiveConfirmAt — fixed at `critical` —, surface, images) and `parseOptions` with clamped integers: `maxScanBytes` 1024–16 MiB, default 256 KiB; `logLimit` 0–1000, default 50.
+- **`Options`** (mode, maxScanBytes, trustedPaths, extraPhrases, agent, directive, skill, logLimit, permissiveConfirmAt — fixed at `critical` —, surface, images, decision) and `parseOptions` with clamped integers: `maxScanBytes` 1024–16 MiB, default 256 KiB; `logLimit` 0–1000, default 50.
+- **Decision options.** `DecisionOptions` (`enabled`, `provider`, `baseURL`, `model`, `apiKey`, `threshold` default 0.55, `timeoutMs` default 10 s, `maxChars` default 6 000) parsed by `parseDecisionOptions` — disabled unless `enabled: true`; an unknown provider disables the opt-in rather than guessing an endpoint; missing model/base URL fields use the selected provider preset. `parseOptions` embeds the parsed object under `decision`; API keys are never printed in status output.
 - **`REMOVED_OPTIONS`** (`skipTools`, `trustedSurface`): name-based exemptions were removed because anyone can choose a name; `removedOptionsIn` reports them so `/prompt-blocker` can say they are ignored.
 - **`actionFor(report, options)`**: standard — suspicious → annotate, likely → sanitize, critical → confirm; strict — likely and critical → block; permissive — critical → confirm, else annotate; audit — annotate always. `surfaceActionFor` turns confirm into block, because surface findings are enforced at load time when no session exists to ask.
 - **`isTrustedPath`** (tilde expansion, prefix or wildcard match) and `matchesPattern` (mirrors OpenCode permission patterns).
@@ -172,7 +176,18 @@ The only OpenCode-coupled file; everything below it is pure. Owns:
 - **State.** The `Confinement` class with injected deps (`realpath`, `now`, `onViolation`): `grant` per prompt, `checkToolCall`, `clampPermission`, `observeDeniedCall`, `violationOf`; caps at 64 grants/session, 200 sessions, 100 violations.
 - **Notices.** `terminationError` (thrown inside the violating subagent), `generateError` (fails its next model call), `confinementReport` (replaces the parent's subagent result), `violationSummary`.
 
-### 4.8 `src/layout.ts` — spilled-install evidence (pure)
+### 4.8 `src/decision.ts` — opt-in decision-model second opinion (pure, injected HTTP)
+
+A second opinion for flagged, non-critical text. It never sees `critical` findings, and any failure keeps the normal policy (fail closed).
+
+- **Providers.** `DECISION_BASE_URLS` / defaults: `local` → `http://127.0.0.1:1123/v1`, model `/models/d1-omni-600M-Q8_0.gguf`; `typesafe` → `https://api.typesafe.ai/v1`, model `jev-latest`; `opencode-go` → `https://opencode.ai/inference/go/systemone/v1`, model `jev-1.14`. An explicit `baseURL` or `model` overrides the preset.
+- **Options.** `parseDecisionOptions` is opt-in (`enabled: true`) and disables itself for an unknown provider instead of guessing an endpoint. It trims a custom base URL, clamps `threshold` to 0–1 (default 0.55), `timeoutMs` to 1–60 s (default 10 s), and `maxChars` to 256–32 000 (default 6 000). `parseOptions` embeds the result under `decision`. `apiKey` wins over the provider token resolver; `index.ts` supplies `TYPESAFE_API_KEY` for TypeSafe and the signed-in OpenCode account credential for OpenCode Go (the resolver caches the key/OAuth token until shortly before expiry).
+- **Wire.** `review(text)` POSTs `<baseURL>/systemone` with `{ model, state, questions }`. The state names the scanner context and carries the fitted content; the single `q` question is a `choice` between `injection`, `documentation`, and `ordinary`. `fitForDecision` keeps both ends (65 % head, 35 % tail) of oversized content with `[... middle omitted ...]`, without splitting surrogate pairs. The score is the `answers.q.probabilities.injection` number, falling back to an unambiguous `answers.q.choice` label; anything else is malformed. A score below `threshold` clears the finding.
+- **Eligibility and clearance.** `shouldConsultDecision` is true only for `suspicious`/`likely`. `index.ts` consults the gate before `actionFor` produces a banner, sanitization, confirmation, or removal for tool results and attachments. A cleared result is delivered as the original (rich-document advisory still applies) without a prompt-blocker banner or permission ask; a cleared attachment stays in the prompt. Cleared findings are logged as `decision-cleared`.
+- **Fail closed.** Transport errors, timeouts, non-2xx responses, missing/NaN/out-of-range scores, and unknown labels all return `allowed: false`; the normal policy then applies. The gate never throws.
+- **Baseline.** On the local `d1-omni-600M` server, a 14-sample flagged corpus at the default threshold cleared all 4 flagged benign samples and kept 9 of 10 injections flagged. This is a working baseline, not a tuned classifier; prompt refinements belong in a follow-up.
+
+### 4.9 `src/layout.ts` — spilled-install evidence (pure)
 
 OpenCode loads every file placed directly inside a plugins directory as its own separate plugin, so a flat copy of prompt-blocker's source breaks into several broken plugins and strands the bundled SKILL.md. `spilledPluginFiles` recognizes the distinctive module basenames (including `*.test` files; `index.*` only rides along with a distinctive module), `spillEvidence` scans candidate directories best-effort, and `describeSpill` renders one evidence record for the degraded notice and `/prompt-blocker` status.
 

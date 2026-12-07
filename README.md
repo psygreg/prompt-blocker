@@ -74,7 +74,7 @@ For a project-scoped install, add the entry to the project's
 > directory.** OpenCode loads every file placed directly inside
 > `.opencode/plugins/` or `~/.config/opencode/plugins/` as its own separate
 > plugin — prompt-blocker's helper modules (`apply.ts`, `detect.ts`,
-> `policy.ts`, `surface.ts`) would each register as broken plugins, and
+> `decision.ts`, `policy.ts`, `surface.ts`) would each register as broken plugins, and
 > `index.ts` would not find its bundled `SKILL.md`, leaving a silently
 > degraded install. To install from a checkout or a local copy, point the
 > config at a **directory containing the whole package** (`package.json`,
@@ -197,6 +197,64 @@ For attachments: allowed content keeps a warning; declined or blocked
 attachments are removed from the prompt entirely (mention placeholders keep
 the rest of the prompt intact) and the model is told what was removed.
 
+### Decision model (opt-in)
+
+`decision` is an opt-in second opinion for flagged content. When enabled, a
+System One decision model scores flagged (suspicious or likely) tool results
+and attachments. If the model judges the content unlikely to be an injection,
+the original content reaches the agent without a banner or confirmation
+prompt; otherwise the normal mode policy applies. **Critical findings never
+go to the decision model and are never cleared by it.** A provider error,
+timeout, or malformed answer also keeps the normal policy (fail closed).
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:psygreg/prompt-blocker",
+      "options": {
+        "decision": {
+          "enabled": true,
+          "provider": "local",
+          "threshold": 0.55
+        }
+      }
+    }
+  ]
+}
+```
+
+| Provider | `baseURL` default | `model` default | Credential |
+| --- | --- | --- | --- |
+| `local` | `http://127.0.0.1:1123/v1` | `/models/d1-omni-600M-Q8_0.gguf` | none |
+| `typesafe` | `https://api.typesafe.ai/v1` | `jev-latest` | `apiKey`, else `TYPESAFE_API_KEY` |
+| `opencode-go` | `https://opencode.ai/inference/go/systemone/v1` | `jev-1.14` | `apiKey`, else signed-in OpenCode account |
+
+The plugin sends `POST <baseURL>/systemone` with the fitted content as `state`
+and a three-way `choice` question (`injection`, `documentation`, `ordinary`).
+The result is the probability of `injection`; content at or above
+`threshold` (default `0.55`) stays flagged. `timeoutMs` defaults to `10000`
+and `maxChars` to `6000`; when content is longer, the middle is omitted and
+both ends are kept. Enabling a remote provider sends flagged content to that
+provider — use `local` if the content must stay on the machine.
+
+The default was calibrated against a flagged-content set built from the
+detector's fixtures: on 26 injection samples and 11 benign documents that the
+heuristic scanner flagged, threshold `0.55` retained 22/26 injections and
+cleared 11/11 benign documents with the local model. The prompt is deliberately
+conservative; tune `threshold` per model, and remember that clearing is only a
+convenience — the heuristic scanner remains the enforcement layer for critical
+findings.
+
+The default local preset targets a llama.cpp server exposing the System One
+API (the model name is the server-side alias, not a local file path). It was
+tested against `d1-omni-600M-Q8_0.gguf` at `localhost:1123`, at roughly 250 ms
+per call. In a 14-sample flagged corpus at the default threshold it cleared
+all 4 flagged benign samples and kept 9 of 10 injections flagged; this is a
+working baseline, not a tuned classifier. `/prompt-blocker` reports the
+active `decision=provider/model` or `decision=off`, and cleared findings are
+logged as `decision-cleared`.
+
 ### The quarantined reader
 
 The plugin registers the `document-reviewer` subagent: read-only (the `read`
@@ -309,6 +367,7 @@ findings.
 | `directive` | `true` | Inject the standing untrusted-content directive |
 | `skill` | `true` | Register the `prompt-blocker` skill |
 | `images` | `true` | Quarantine every image behind the `image-scrubber` pipeline |
+| `decision` | off | Opt-in decision-model review of flagged, non-critical content (`{ enabled, provider, ... }`; see above) |
 | `logLimit` | `50` | Findings kept for the `/prompt-blocker` command |
 | `surface` | `true` | Scan the agent's own surface: other skills, their bundled helper scripts, and tool descriptions and parameter schemas (including MCP tools) |
 
@@ -362,9 +421,9 @@ bun run check   # tsc --noEmit
 ```
 
 The detection engine (`src/detect.ts`), application layer (`src/apply.ts`),
-and image quarantine (`src/images.ts`) are pure modules with no OpenCode
-imports, so the core logic is fully unit-testable. `src/index.ts` wires them
-into the OpenCode plugin API.
+decision gate (`src/decision.ts`), and image quarantine (`src/images.ts`) are
+pure modules with no OpenCode imports, so the core logic is fully
+unit-testable. `src/index.ts` wires them into the OpenCode plugin API.
 
 ## License
 

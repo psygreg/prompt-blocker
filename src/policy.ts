@@ -4,6 +4,7 @@
  */
 
 import type { ScanReport, Verdict } from "./detect.js"
+import { parseDecisionOptions, type DecisionOptions } from "./decision.js"
 
 export type Mode = "standard" | "strict" | "permissive" | "audit"
 
@@ -32,6 +33,8 @@ export interface Options {
   surface: boolean
   /** Quarantine images behind the image-scrubber pipeline. Default true. */
   images: boolean
+  /** Optional decision-model second opinion for flagged (non-critical) content. */
+  decision: DecisionOptions
 }
 
 /**
@@ -63,6 +66,7 @@ export function parseOptions(raw: Readonly<Record<string, unknown>> | undefined)
     permissiveConfirmAt: "critical",
     surface: input.surface === undefined ? true : input.surface === true,
     images: input.images === undefined ? true : input.images === true,
+    decision: parseDecisionOptions(input.decision),
   }
 }
 
