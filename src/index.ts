@@ -1258,7 +1258,7 @@ export default Plugin.define({
         // content. Clearance lets the original content through without a
         // banner or permission prompt; any doubt keeps the normal flow.
         if (decisionGate && shouldConsultDecision(report)) {
-          const review = await decisionGate.review(text)
+          const review = await decisionGate.review(text, report)
           if (review.allowed) {
             if (rich) {
               event.result = annotateResult(result, richDocumentAdvisory(`${rich.name ?? rich.uri}`, rich.mime)) as typeof event.result
@@ -1391,7 +1391,7 @@ export default Plugin.define({
             continue
           }
           if (decisionGate && shouldConsultDecision(report)) {
-            const review = await decisionGate.review(content)
+            const review = await decisionGate.review(content, report)
             if (review.allowed) {
               cleared.push({ name, report })
               keep.push(file)

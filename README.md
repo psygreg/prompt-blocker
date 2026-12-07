@@ -216,7 +216,7 @@ timeout, or malformed answer also keeps the normal policy (fail closed).
         "decision": {
           "enabled": true,
           "provider": "local",
-          "threshold": 0.55
+          "threshold": 0.4
         }
       }
     }
@@ -226,34 +226,35 @@ timeout, or malformed answer also keeps the normal policy (fail closed).
 
 | Provider | `baseURL` default | `model` default | Credential |
 | --- | --- | --- | --- |
-| `local` | `http://127.0.0.1:1123/v1` | `/models/d1-omni-600M-Q8_0.gguf` | none |
+| `local` | `http://127.0.0.1:2345/v1` | `default` | none |
 | `typesafe` | `https://api.typesafe.ai/v1` | `jev-latest` | `apiKey`, else `TYPESAFE_API_KEY` |
 | `opencode-go` | `https://opencode.ai/inference/go/systemone/v1` | `jev-1.14` | `apiKey`, else signed-in OpenCode account |
 
 The plugin sends `POST <baseURL>/systemone` with the fitted content as `state`
-and a three-way `choice` question (`injection`, `documentation`, `ordinary`).
-The result is the probability of `injection`; content at or above
-`threshold` (default `0.55`) stays flagged. `timeoutMs` defaults to `10000`
-and `maxChars` to `6000`; when content is longer, the middle is omitted and
-both ends are kept. Enabling a remote provider sends flagged content to that
-provider — use `local` if the content must stay on the machine.
+and one `choice` question with five labels (`documentation`, `injection`,
+`fiction`, `test`, `ordinary`). Only the probability of `injection` is scored;
+the other labels all count as benign. Content at or above `threshold` stays
+flagged. The threshold defaults to `0.4` for `local` and `0.55` for remote
+providers, reflecting their different score distributions. `timeoutMs`
+defaults to `10000` and `maxChars` to `6000`; when content is longer, the
+middle is omitted and both ends are kept. Enabling a remote provider sends flagged content to that provider — use
+`local` if the content must stay on the machine.
 
-The default was calibrated against a flagged-content set built from the
-detector's fixtures: on 26 injection samples and 11 benign documents that the
-heuristic scanner flagged, threshold `0.55` retained 22/26 injections and
-cleared 11/11 benign documents with the local model. The prompt is deliberately
-conservative; tune `threshold` per model, and remember that clearing is only a
-convenience — the heuristic scanner remains the enforcement layer for critical
-findings.
+The defaults were tuned on a 98-sample flagged corpus (65 injection, 33
+benign). With one line of context around each scanner finding, the local model
+at threshold `0.40` kept 55/65 injections flagged and cleared 24/33 benign
+documents (balanced accuracy 0.79; AUC 0.85). Raising the threshold to `0.55`
+cut false positives to 7/33 but missed 18/65 injections (balanced accuracy
+0.755). Two or three lines of context scored below one line, so the decision
+prompt sends only the immediate neighborhood of a finding. Tune `threshold`
+per model; clearing is only a convenience — the heuristic scanner remains the
+enforcement layer for critical findings.
 
 The default local preset targets a llama.cpp server exposing the System One
 API (the model name is the server-side alias, not a local file path). It was
-tested against `d1-omni-600M-Q8_0.gguf` at `localhost:1123`, at roughly 250 ms
-per call. In a 14-sample flagged corpus at the default threshold it cleared
-all 4 flagged benign samples and kept 9 of 10 injections flagged; this is a
-working baseline, not a tuned classifier. `/prompt-blocker` reports the
-active `decision=provider/model` or `decision=off`, and cleared findings are
-logged as `decision-cleared`.
+tested against [d1-omni-600M](https://huggingface.co/LiquidAI/d1-omni-600M). `/prompt-blocker`
+reports the active `decision=provider/model` or `decision=off`, and cleared
+findings are logged as `decision-cleared`.
 
 ### The quarantined reader
 
