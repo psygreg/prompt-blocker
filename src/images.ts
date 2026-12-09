@@ -64,6 +64,18 @@ const EXT_TO_FORMAT: Record<string, ImageFormat> = {
 
 export const IMAGE_EXTENSIONS = new Set(Object.keys(EXT_TO_FORMAT))
 
+/** Dotted file-name extension per image format, used when writing copies. */
+export const FORMAT_TO_EXT: Record<ImageFormat, string> = {
+  png: ".png",
+  jpeg: ".jpg",
+  gif: ".gif",
+  webp: ".webp",
+  bmp: ".bmp",
+  tiff: ".tiff",
+  heic: ".heic",
+  avif: ".avif",
+}
+
 /** Image format by file-name extension, or null. Ignores query strings. */
 export function extensionFormat(path: string): ImageFormat | null {
   const clean = path.replace(/[?#].*$/, "")
@@ -668,6 +680,34 @@ export async function scrubImage(source: Uint8Array, format: ImageFormat | null,
     sourceHeight: sourceMeta.height,
     transforms,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Sanitized-copy access state
+// ---------------------------------------------------------------------------
+
+/** Access decision for a quarantined sanitized copy. */
+export type ImageAccess = "open" | "withheld" | "unsanitized"
+
+/** Structural subset of the quarantine record the gates consult. */
+export interface ImageAccessRecord {
+  /** The scrub escalation admitted this copy (clean or confirmed metadata scan). */
+  scrubAdmitted?: boolean
+  /** An admitted scrubber report cleared it, possibly with a findings banner. */
+  cleared?: boolean
+}
+
+/**
+ * Decide model-facing access for a sanitized copy. An escalation-admitted copy
+ * (`scrubAdmitted`) is readable directly, with or without a scrubber report;
+ * a copy whose report was admitted through a subagent result (`cleared`) is
+ * likewise readable. Records that are neither mean the report was flagged or
+ * withheld — the copy stays locked. No record at all means the file is an
+ * unsanitized original.
+ */
+export function imageAccessState(record: ImageAccessRecord | undefined): ImageAccess {
+  if (!record) return "unsanitized"
+  return record.cleared || record.scrubAdmitted ? "open" : "withheld"
 }
 
 // ---------------------------------------------------------------------------

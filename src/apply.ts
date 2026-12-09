@@ -216,7 +216,7 @@ export function imagePartNotice(label: string, handoff: string | undefined): str
 /** Error thrown by the read guard when an image is accessed directly. */
 export function imageReadDeniedNotice(path: string, state: "unsanitized" | "withheld"): string {
   if (state === "withheld") {
-    return `prompt-blocker: the sanitized copy ${path} exists, but its analysis report was flagged or withheld, so direct access stays denied. Work from the report you have, or tell the user how to proceed.`
+    return `prompt-blocker: the sanitized copy ${path} was withheld — its analysis report was flagged or the escalation withheld it, so direct access stays denied. Work from the report you have, or tell the user how to proceed.`
   }
   return `prompt-blocker: direct access to ${path} is denied \u2014 it is an image that has not been sanitized. Delegate to the image-scrubber subagent with this path; it returns a sanitized copy and an analyzed report. Access the sanitized copy only after the checks pass.`
 }
